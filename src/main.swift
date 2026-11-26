@@ -30,7 +30,11 @@ private func log(_ msg: String) {
 // MARK: - Direct IOKit ALCUserClientProvider HDA Verb Interface
 
 private func sendVerb(_ connect: io_connect_t, nid: UInt64, verb: UInt64, param: UInt64) -> UInt64? {
-    var input: [UInt64] = [nid, verb, param]
+    // Match AppleALC alc-verb/main.c: convert Unix-style 4-bit verbs (0x400, 0x500, 0xc00, 0xf00)
+    // to Intel-style 4-bit verbs (0x4, 0x5, 0xc, 0xf) so IOHDACodecDevice::executeVerb does not
+    // truncate 16-bit payloads (such as 0xd489) to 8 bits.
+    let encodedVerb: UInt64 = (verb & 0xff) != 0 ? verb : (verb >> 8)
+    var input: [UInt64] = [nid, encodedVerb, param]
     var output: UInt64 = 0
     var outputCount: UInt32 = 1
     let kr = IOConnectCallScalarMethod(connect, 0, &input, 3, &output, &outputCount)
