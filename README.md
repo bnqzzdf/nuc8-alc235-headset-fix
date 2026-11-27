@@ -64,6 +64,19 @@ cat ~/Library/Logs/nuc8-alc235-fix.log
 ./uninstall.sh
 ```
 
+### 进阶：原生消除静音空闲后开始播放时的爆音（Pop）
+
+如果在系统静音约 30 秒后，再次点开视频或音频前听到耳机里「啪」地响一声，这是因为 `AppleALC` 内置的 `ALC235` 预设将 `AFGLowPowerState` 设为 `<03000000>`（D3 深度休眠 + 停时钟，`AFG 0x01 = 0x0233`），恢复播放瞬间上电导致模拟功放冲击。
+
+实测 ALC235（`0x10ec0235`）硬件原生支持完整的 `D0 / D1 / D2 / D3` 状态（`0xf00 0x0f` = `0xc000001f`）。由于 `AppleALC` 内置的 `HDAConfigDefault` 会覆盖 OpenCore `DeviceProperties` 中的 `AFGLowPowerState`，无需任何静音保活补丁，只需直接修改 `EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist`：
+1. 在 `HDAConfigDefault` 中找到对应 `CodecID = 283902517`（`0x10ec0235`）和你正在使用的 `LayoutID`（如 `29` 或 `8`）；
+2. 将该条目下的 `AFGLowPowerState` 从 `AwAAAA==`（`03000000`，D3）改为 **`AQAAAA==`（`01000000`，D1 浅休眠）**；
+3. 保存并用 `plutil -lint` 校验通过后重启。
+
+重启后在音频静音空闲时检查：
+- `ioreg -rxn HDEF | grep AFGLowPowerState` 显示 `<01000000>`；
+- `AFG 0x01` 电源状态（`0xf05`）停留在 `0x00000011`（D1）而不再掉入 `0x00000233`（D3），实测静音后重新播放不再出现爆音。
+
 ---
 
 ## English
@@ -113,6 +126,17 @@ On Intel NUC8 (`0x8086:0x2074`, Realtek **ALC235 `0x10ec0235`**, which shares th
 # Uninstall cleanly
 ./uninstall.sh
 ```
+
+### Bonus: Eliminating Idle-to-Playback Pop Natively (`AFGLowPowerState = 01000000`)
+
+If you hear an audible pop in your headphones right before audio/video playback starts after ~30 seconds of silence, this is caused by `AppleALC`'s built-in `ALC235` presets setting `AFGLowPowerState` to `<03000000>` (D3 + CLKSTOP, `AFG 0x01 = 0x0233`).
+
+ALC235 (`0x10ec0235`) natively supports `D0 / D1 / D2 / D3` (`0xf00 0x0f` = `0xc000001f`). Because `AppleALC`'s `HDAConfigDefault` overrides `AFGLowPowerState` in OpenCore `DeviceProperties`, you can fix this natively without any background silent-stream workaround:
+1. Open `EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist` and locate your `ALC235` (`CodecID = 283902517`) entry for your active `LayoutID` (e.g., `29` or `8`).
+2. Change `AFGLowPowerState` from `AwAAAA==` (`03000000`, D3) to **`AQAAAA==` (`01000000`, D1)**.
+3. Validate with `plutil -lint` and reboot.
+
+After rebooting, `ioreg -rxn HDEF | grep AFGLowPowerState` reports `<01000000>`, `AFG 0x01` idles cleanly in D1 (`0x00000011`) instead of D3+CLKSTOP (`0x00000233`), and the idle-to-playback pop is eliminated.
 
 ### License
 MIT
