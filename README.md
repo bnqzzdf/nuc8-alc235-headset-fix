@@ -64,18 +64,12 @@ cat ~/Library/Logs/nuc8-alc235-fix.log
 ./uninstall.sh
 ```
 
-### 进阶：原生消除静音空闲后开始播放时的爆音（Pop）
+### 关于静音 30 秒后开播时的轻微爆音（已知硬件/驱动局限）
 
-如果在系统静音约 30 秒后，再次点开视频或音频前听到耳机里「啪」地响一声，这是因为 `AppleALC` 内置的 `ALC235` 预设将 `AFGLowPowerState` 设为 `<03000000>`（D3 深度休眠 + 停时钟，`AFG 0x01 = 0x0233`），恢复播放瞬间上电导致模拟功放冲击。
-
-实测 ALC235（`0x10ec0235`）硬件原生支持完整的 `D0 / D1 / D2 / D3` 状态（`0xf00 0x0f` = `0xc000001f`）。由于 `AppleALC` 内置的 `HDAConfigDefault` 会覆盖 OpenCore `DeviceProperties` 中的 `AFGLowPowerState`，无需任何静音保活补丁，只需直接修改 `EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist`：
-1. 在 `HDAConfigDefault` 中找到对应 `CodecID = 283902517`（`0x10ec0235`）和你正在使用的 `LayoutID`（如 `29` 或 `8`）；
-2. 将该条目下的 `AFGLowPowerState` 从 `AwAAAA==`（`03000000`，D3）改为 **`AQAAAA==`（`01000000`，D1 浅休眠）**；
-3. 保存并用 `plutil -lint` 校验通过后重启。
-
-重启后在音频静音空闲时检查：
-- `ioreg -rxn HDEF | grep AFGLowPowerState` 显示 `<01000000>`；
-- `AFG 0x01` 电源状态（`0xf05`）停留在 `0x00000011`（D1）而不再掉入 `0x00000233`（D3），实测静音后重新播放不再出现爆音。
+实机排查记录（供其他 NUC8 用户避坑）：
+- 静音约 30 秒后，`AppleHDADriver` 会把声卡分两层降功耗：第一层是 `AFG 0x01`（受 `AFGLowPowerState` 控制），第二层是具体输出节点 `DAC 0x02/0x03` 和耳机引脚 `HP 0x21`（会被 `AppleHDA` 硬编码切进 `D3 / 0x00000033` 并关断 `PinCtrl`）。
+- 实测将 `AppleALC.kext/Contents/Info.plist` 中的 `AFGLowPowerState` 改为 `01000000`（`AFG 0x01` 停在 D1 `0x00000011`），以及对比 `Layout 8`（`DAC 0x02`）与 `Layout 29`（`DAC 0x03`），均**无法阻止** `AppleHDA` 将 `HP 0x21` 切入 `0x33`，因此静音超过 30 秒再次播放时仍会有模拟耳放上电冲击声。
+- 软件静音保活虽然可以阻止进入 D3，但会使板载耳放常通电，高敏耳机在安静环境下可闻底噪。如需彻底零爆音且零底噪，建议使用原生免驱的 USB 解码耳放（USB Audio Class）。
 
 ---
 
@@ -127,16 +121,12 @@ On Intel NUC8 (`0x8086:0x2074`, Realtek **ALC235 `0x10ec0235`**, which shares th
 ./uninstall.sh
 ```
 
-### Bonus: Eliminating Idle-to-Playback Pop Natively (`AFGLowPowerState = 01000000`)
+### Note on Idle-to-Playback Pop (Known AppleHDA Limitation)
 
-If you hear an audible pop in your headphones right before audio/video playback starts after ~30 seconds of silence, this is caused by `AppleALC`'s built-in `ALC235` presets setting `AFGLowPowerState` to `<03000000>` (D3 + CLKSTOP, `AFG 0x01 = 0x0233`).
-
-ALC235 (`0x10ec0235`) natively supports `D0 / D1 / D2 / D3` (`0xf00 0x0f` = `0xc000001f`). Because `AppleALC`'s `HDAConfigDefault` overrides `AFGLowPowerState` in OpenCore `DeviceProperties`, you can fix this natively without any background silent-stream workaround:
-1. Open `EFI/OC/Kexts/AppleALC.kext/Contents/Info.plist` and locate your `ALC235` (`CodecID = 283902517`) entry for your active `LayoutID` (e.g., `29` or `8`).
-2. Change `AFGLowPowerState` from `AwAAAA==` (`03000000`, D3) to **`AQAAAA==` (`01000000`, D1)**.
-3. Validate with `plutil -lint` and reboot.
-
-After rebooting, `ioreg -rxn HDEF | grep AFGLowPowerState` reports `<01000000>`, `AFG 0x01` idles cleanly in D1 (`0x00000011`) instead of D3+CLKSTOP (`0x00000233`), and the idle-to-playback pop is eliminated.
+Tested findings on Intel NUC8i5BEK (macOS 15.8.3) to save others time:
+- After ~30 seconds of silence, `AppleHDADriver` powers down audio in two layers: the AFG root (`0x01`, governed by `AFGLowPowerState`) and individual path widgets (`DAC 0x02`/`0x03` and `HP 0x21`, which `AppleHDA` unconditionally puts into `D3 / 0x00000033` and clears `PinCtrl` to `0x00`).
+- Changing `AFGLowPowerState` to `01000000` in `AppleALC.kext/Contents/Info.plist` successfully keeps `AFG 0x01` in `D1 (0x00000011)`, and switching between `Layout 29` (`DAC 0x03`) and `Layout 8` (`DAC 0x02`) was also tested — neither prevents `HP 0x21` from entering `D3 (0x33)` after 30s idle, so the brief amp power-up pop on playback start remains.
+- Silent-stream keepalive avoids D3 but leaves the onboard headphone amp continuously powered (audible noise floor on sensitive IEMs). For completely pop-free and hiss-free listening, a native USB Audio Class DAC/dongle is recommended.
 
 ### License
 MIT
