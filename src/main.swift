@@ -92,42 +92,54 @@ private func hex4(_ v: UInt64?) -> String {
 private func printStatus() {
     _ = withALC235Connection { conn in
         let c45 = readCoef(conn, nid: 0x20, index: 0x45)
+        let c46 = readCoef(conn, nid: 0x20, index: 0x46)
         let c1b = readCoef(conn, nid: 0x20, index: 0x1b)
         let c57 = readCoef(conn, nid: 0x57, index: 0x03)
         let p19 = sendVerb(conn, nid: 0x19, verb: 0xf07, param: 0x00)
         let p21 = sendVerb(conn, nid: 0x21, verb: 0xf07, param: 0x00)
         let e21 = sendVerb(conn, nid: 0x21, verb: 0xf0c, param: 0x00)
         let sense21 = sendVerb(conn, nid: 0x21, verb: 0xf09, param: 0x00)
-        log("STATUS 0x20[0x45]=\(hex4(c45)) 0x20[0x1b]=\(hex4(c1b)) 0x57[0x03]=\(hex4(c57)) 0x19_ctrl=\(hex4(p19)) 0x21_ctrl=\(hex4(p21)) 0x21_eapd=\(hex4(e21)) 0x21_sense=\(String(format: "0x%08llx", sense21 ?? 0))")
+        log("STATUS 0x20[0x45]=\(hex4(c45)) 0x20[0x46]=\(hex4(c46)) 0x20[0x1b]=\(hex4(c1b)) 0x57[0x03]=\(hex4(c57)) 0x19_ctrl=\(hex4(p19)) 0x21_ctrl=\(hex4(p21)) 0x21_eapd=\(hex4(e21)) 0x21_sense=\(String(format: "0x%08llx", sense21 ?? 0))")
     }
+}
+
+private func applyCTIAFix(_ conn: io_connect_t) {
+    // Re-latch combo-jack CTIA mode (0x1b reset bit + 0x45 CTIA + 0x1b + 0x57:03 + 0x19 VREF80 + 0x21 EAPD).
+    // Keeping 0x19 PinCtrl at 0x24 (IN_EN | VREF_80) is required on ALC235 so COEF 0x20[0x46] retains CTIA active (0x0070).
+    _ = writeCoef(conn, nid: 0x20, index: 0x1b, value: 0x880b)
+    _ = writeCoef(conn, nid: 0x20, index: 0x45, value: targetCoef45)
+    _ = writeCoef(conn, nid: 0x20, index: 0x1b, value: targetCoef1B)
+    _ = writeCoef(conn, nid: 0x57, index: 0x03, value: targetCoef5703)
+    _ = sendVerb(conn, nid: 0x19, verb: 0x707, param: targetPin19Ctrl)
+    _ = sendVerb(conn, nid: 0x21, verb: 0x70c, param: targetPin21EAPD)
 }
 
 private func ensureCTIAMode(reason: String, verbose: Bool = false) {
     workerQueue.async {
         _ = withALC235Connection { conn in
             let c45 = readCoef(conn, nid: 0x20, index: 0x45)
+            let c46 = readCoef(conn, nid: 0x20, index: 0x46)
             let c1b = readCoef(conn, nid: 0x20, index: 0x1b)
             let c57 = readCoef(conn, nid: 0x57, index: 0x03)
+            let p19 = sendVerb(conn, nid: 0x19, verb: 0xf07, param: 0x00)
             let e21 = sendVerb(conn, nid: 0x21, verb: 0xf0c, param: 0x00)
 
-            let needsFix = (c45 != targetCoef45) || (c1b != targetCoef1B) || (c57 != targetCoef5703) || (e21 != targetPin21EAPD)
+            let needsFix = (c45 != targetCoef45) || (c1b != targetCoef1B) || (c57 != targetCoef5703) || (p19 != targetPin19Ctrl) || (e21 != targetPin21EAPD)
             if !needsFix {
                 if verbose {
-                    log("[\(reason)] OK (already 0x45=\(hex4(c45)), 0x1b=\(hex4(c1b)), 0x57:03=\(hex4(c57)), 0x21_eapd=\(hex4(e21)))")
+                    log("[\(reason)] OK (already 0x45=\(hex4(c45)), 0x46=\(hex4(c46)), 0x1b=\(hex4(c1b)), 0x57:03=\(hex4(c57)), 0x19=\(hex4(p19)), 0x21_eapd=\(hex4(e21)))")
                 }
                 return
             }
 
-            _ = writeCoef(conn, nid: 0x20, index: 0x45, value: targetCoef45)
-            _ = writeCoef(conn, nid: 0x20, index: 0x1b, value: targetCoef1B)
-            _ = writeCoef(conn, nid: 0x57, index: 0x03, value: targetCoef5703)
-            _ = sendVerb(conn, nid: 0x19, verb: 0x707, param: targetPin19Ctrl)
-            _ = sendVerb(conn, nid: 0x21, verb: 0x70c, param: targetPin21EAPD)
+            applyCTIAFix(conn)
 
             let new45 = readCoef(conn, nid: 0x20, index: 0x45)
+            let new46 = readCoef(conn, nid: 0x20, index: 0x46)
             let new1b = readCoef(conn, nid: 0x20, index: 0x1b)
             let new57 = readCoef(conn, nid: 0x57, index: 0x03)
-            log("[\(reason)] FIXED ALC235: 0x45 \(hex4(c45))->\(hex4(new45)), 0x1b \(hex4(c1b))->\(hex4(new1b)), 0x57:03 \(hex4(c57))->\(hex4(new57))")
+            let new19 = sendVerb(conn, nid: 0x19, verb: 0xf07, param: 0x00)
+            log("[\(reason)] FIXED ALC235: 0x45 \(hex4(c45))->\(hex4(new45)), 0x46 \(hex4(c46))->\(hex4(new46)), 0x1b \(hex4(c1b))->\(hex4(new1b)), 0x57:03 \(hex4(c57))->\(hex4(new57)), 0x19 \(hex4(p19))->\(hex4(new19))")
         }
     }
 }
@@ -309,13 +321,10 @@ if args.contains("--once") {
             let c45 = readCoef(conn, nid: 0x20, index: 0x45)
             let c1b = readCoef(conn, nid: 0x20, index: 0x1b)
             let c57 = readCoef(conn, nid: 0x57, index: 0x03)
+            let p19 = sendVerb(conn, nid: 0x19, verb: 0xf07, param: 0x00)
             let e21 = sendVerb(conn, nid: 0x21, verb: 0xf0c, param: 0x00)
-            if c45 != targetCoef45 || c1b != targetCoef1B || c57 != targetCoef5703 || e21 != targetPin21EAPD {
-                _ = writeCoef(conn, nid: 0x20, index: 0x45, value: targetCoef45)
-                _ = writeCoef(conn, nid: 0x20, index: 0x1b, value: targetCoef1B)
-                _ = writeCoef(conn, nid: 0x57, index: 0x03, value: targetCoef5703)
-                _ = sendVerb(conn, nid: 0x19, verb: 0x707, param: targetPin19Ctrl)
-                _ = sendVerb(conn, nid: 0x21, verb: 0x70c, param: targetPin21EAPD)
+            if c45 != targetCoef45 || c1b != targetCoef1B || c57 != targetCoef5703 || p19 != targetPin19Ctrl || e21 != targetPin21EAPD {
+                applyCTIAFix(conn)
                 log("[once] FIXED ALC235")
             } else {
                 log("[once] Already OK")
